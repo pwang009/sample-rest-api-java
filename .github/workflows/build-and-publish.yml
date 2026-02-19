@@ -1,0 +1,66 @@
+name: Build and publish Spring Boot JAR to S3 and CodeArtifact
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token and repo URL
+        id: codeartifact
+        run: |
+          DOMAIN=${{ secrets.CODEARTIFACT_DOMAIN }}
+          ACCOUNT_ID=${{ secrets.AWS_ACCOUNT_ID }}
+          REGION=${{ secrets.AWS_REGION }}
+          REPO=${{ secrets.CODEARTIFACT_REPO }}
+
+          TOKEN=$(aws codeartifact get-authorization-token \
+            --domain $DOMAIN \
+            --domain-owner $ACCOUNT_ID \
+            --query authorizationToken \
+            --output text)
+
+          REPO_URL=$(aws codeartifact get-repository-endpoint \
+            --domain $DOMAIN \
+            --domain-owner $ACCOUNT_ID \
+            --repository $REPO \
+            --format maven \
+            --query repositoryEndpoint \
+            --output text)
+
+          echo "CODEARTIFACT_AUTH_TOKEN=$TOKEN" >> $GITHUB_ENV
+          echo "CODEARTIFACT_REPO_URL=$REPO_URL" >> $GITHUB_ENV
+
+      - name: Build JAR with Gradle
+        run: ./gradlew clean build -x test
+
+      - name: Publish to CodeArtifact
+        run: ./gradlew publish
+
+      - name: Upload JAR to S3
+        run: |
+          JAR_FILE=$(ls build/libs/*.jar | head -n 1)
+          aws s3 cp "$JAR_FILE" "s3://${{ secrets.S3_ARTIFACT_BUCKET }}/artifacts/$(basename "$JAR_FILE")"
